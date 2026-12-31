@@ -3,6 +3,7 @@ import {
   CHROME_UA,
   PROXY_BASE,
   isAllowedMediaUrl,
+  isAllowedRedirectUrl,
   rewriteM3u8Playlist,
   rewriteMpdManifest,
   sanitizeReferer,
@@ -14,13 +15,18 @@ const EXT_M3U_PREFIX = new Uint8Array([35, 69, 88, 84, 77, 51, 85]); // #EXTM3U
 
 async function fetchAllowedUpstream(
   initialUrl: string,
+  initialSig: string | null,
   headers: Record<string, string>,
   maxRedirects = 2
 ): Promise<{blocked: boolean; res: Response | null; finalUrl: string}> {
   let currentUrl = initialUrl;
 
   for (let i = 0; i <= maxRedirects; i++) {
-    if (!isAllowedMediaUrl(currentUrl)) {
+    const allowed =
+      i === 0
+        ? isAllowedMediaUrl(currentUrl, initialSig)
+        : isAllowedRedirectUrl(currentUrl, initialUrl, initialSig);
+    if (!allowed) {
       return {blocked: true, res: null, finalUrl: currentUrl};
     }
 
@@ -42,7 +48,7 @@ async function fetchAllowedUpstream(
       } catch {
         return {blocked: true, res: null, finalUrl: currentUrl};
       }
-      if (!isAllowedMediaUrl(nextUrl)) {
+      if (!isAllowedRedirectUrl(nextUrl, initialUrl, initialSig)) {
         return {blocked: true, res: null, finalUrl: nextUrl};
       }
       currentUrl = nextUrl;
@@ -55,17 +61,46 @@ async function fetchAllowedUpstream(
   return {blocked: true, res: null, finalUrl: currentUrl};
 }
 
-function guessMediaContentType(pathname: string, upstreamType: string): string {
-  if (pathname.endsWith('.mp4') || pathname.endsWith('.m4v')) return 'video/mp4';
-  if (pathname.endsWith('.m4s')) return 'video/iso.segment';
-  if (pathname.endsWith('.webm')) return 'video/webm';
-  if (pathname.endsWith('.mkv')) return 'video/x-matroska';
-  if (pathname.endsWith('.aac')) return 'audio/aac';
-  if (pathname.endsWith('.mp3')) return 'audio/mpeg';
-  if (pathname.endsWith('.ts')) return 'video/mp2t';
+function getEffectiveFilename(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    for (const key of ['name', 'filename', 'file', 'title']) {
+      const v = (parsed.searchParams.get(key) || '').trim().toLowerCase();
+      if (v) return v;
+    }
+    return parsed.pathname.toLowerCase();
+  } catch {
+    return rawUrl.toLowerCase();
+  }
+}
+
+function guessMediaContentType(
+  pathname: string,
+  effectiveName: string,
+  upstreamType: string,
+  formatHint?: string | null
+): string {
+  const probe = (name: string) => {
+    if (name.endsWith('.mp4') || name.endsWith('.m4v')) return 'video/mp4';
+    if (name.endsWith('.m4s')) return 'video/iso.segment';
+    if (name.endsWith('.webm')) return 'video/webm';
+    if (name.endsWith('.mkv')) return 'video/x-matroska';
+    if (name.endsWith('.aac')) return 'audio/aac';
+    if (name.endsWith('.mp3')) return 'audio/mpeg';
+    if (name.endsWith('.ts')) return 'video/mp2t';
+    return '';
+  };
+  const fromPath = probe(pathname);
+  if (fromPath) return fromPath;
+  const fromQuery = probe(effectiveName);
+  if (fromQuery) return fromQuery;
   if (upstreamType.includes('video/') || upstreamType.includes('audio/')) {
     return upstreamType;
   }
+  const hint = (formatHint || '').toLowerCase();
+  if (hint === 'mkv') return 'video/x-matroska';
+  if (hint === 'mp4') return 'video/mp4';
+  if (hint === 'webm') return 'video/webm';
   return 'video/mp2t';
 }
 
@@ -81,8 +116,10 @@ function copyRangeHeaders(upstream: Response, out: Headers) {
 export async function GET(req: NextRequest) {
   const {searchParams} = new URL(req.url);
   const targetUrl = (searchParams.get('url') || '').trim();
+  const sig = searchParams.get('sig');
+  const formatHint = searchParams.get('format');
 
-  if (!isAllowedMediaUrl(targetUrl)) {
+  if (!isAllowedMediaUrl(targetUrl, sig)) {
     return NextResponse.json(
       {success: false, error: 'Stream host not allowed'},
       {status: 403}
@@ -106,6 +143,7 @@ export async function GET(req: NextRequest) {
   try {
     const {blocked, res: upstream, finalUrl} = await fetchAllowedUpstream(
       targetUrl,
+      sig,
       reqHeaders
     );
 
@@ -130,10 +168,16 @@ export async function GET(req: NextRequest) {
       pathname = '';
     }
 
+    const effectiveName = getEffectiveFilename(finalUrl);
     const isLikelyPlaylist =
-      contentType.includes('mpegurl') || pathname.endsWith('.m3u8') || pathname.endsWith('.m3u');
+      contentType.includes('mpegurl') ||
+      pathname.endsWith('.m3u8') ||
+      pathname.endsWith('.m3u') ||
+      effectiveName.endsWith('.m3u8');
     const isDashManifest =
-      contentType.includes('application/dash+xml') || pathname.endsWith('.mpd');
+      contentType.includes('application/dash+xml') ||
+      pathname.endsWith('.mpd') ||
+      effectiveName.endsWith('.mpd');
     const isSubtitle =
       contentType.includes('text/vtt') || pathname.endsWith('.vtt');
 
@@ -191,9 +235,14 @@ export async function GET(req: NextRequest) {
       pathname.endsWith('.webm') ||
       pathname.endsWith('.mkv') ||
       pathname.endsWith('.aac') ||
+      effectiveName.endsWith('.mp4') ||
+      effectiveName.endsWith('.m4v') ||
+      effectiveName.endsWith('.webm') ||
+      effectiveName.endsWith('.mkv') ||
       contentType.includes('video/mp2t') ||
       contentType.includes('video/mp4') ||
-      contentType.includes('video/webm');
+      contentType.includes('video/webm') ||
+      contentType.includes('video/x-matroska');
 
     if (!isKnownSegment && upstream.body) {
       const reader = upstream.body.getReader();
@@ -269,7 +318,12 @@ export async function GET(req: NextRequest) {
           });
         }
         const resHeaders = new Headers({
-          'Content-Type': guessMediaContentType(pathname, contentType),
+          'Content-Type': guessMediaContentType(
+            pathname,
+            effectiveName,
+            contentType,
+            formatHint
+          ),
           'Cache-Control': 'public, max-age=3600',
         });
         copyRangeHeaders(upstream, resHeaders);
@@ -297,7 +351,12 @@ export async function GET(req: NextRequest) {
       });
 
       const resHeaders = new Headers({
-        'Content-Type': guessMediaContentType(pathname, contentType),
+        'Content-Type': guessMediaContentType(
+          pathname,
+          effectiveName,
+          contentType,
+          formatHint
+        ),
         'Cache-Control': 'public, max-age=3600',
       });
       copyRangeHeaders(upstream, resHeaders);
@@ -308,7 +367,12 @@ export async function GET(req: NextRequest) {
     }
 
     const resHeaders = new Headers({
-      'Content-Type': guessMediaContentType(pathname, contentType),
+      'Content-Type': guessMediaContentType(
+        pathname,
+        effectiveName,
+        contentType,
+        formatHint
+      ),
       'Cache-Control': 'public, max-age=3600',
     });
     copyRangeHeaders(upstream, resHeaders);

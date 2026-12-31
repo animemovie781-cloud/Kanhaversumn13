@@ -21,6 +21,49 @@ const PINNED_HOSTS = [
   'hugh.cdn.rumble.cloud',
 ];
 
+// Verified streaming CDN hostnames/suffixes (always checked AFTER parseSafeHttpsUrl)
+// Ensures playback works across cold/stateless Vercel serverless instances even when
+// STREAM_PROXY_SECRET is not explicitly configured.
+const ALLOWED_MEDIA_CDN_SUFFIXES = [
+  'ravok.buzz',
+  'vidara.to',
+  'vidara.so',
+  'blakiteapi.xyz',
+  'blakite.com',
+  'rumble.cloud',
+  'vmpx.online',
+  'vmbox.space',
+  'vidmoly.me',
+  'vidmoly.biz',
+  'vidmoly.net',
+  'vidmoly.to',
+  'jakcminasi.workers.dev',
+  'theneozen.com',
+  'filesforever.link',
+  'mysubsplay.com',
+  'crystaldrift.world',
+  'emeralddrift.world',
+  'voe.sx',
+  'voe-unblock.com',
+  'voeunblock.com',
+  'streamwish.com',
+  'swishsrv.com',
+  'filemoon.sx',
+  'filemoon.to',
+  'filemoon.in',
+  'filemoon.wf',
+  'doodstream.com',
+  'doodcdn.io',
+  'dood.to',
+  'ds2play.com',
+  'mixdrop.ag',
+  'mixdrop.co',
+  'mp4upload.com',
+  'lulustream.com',
+  'luluvdo.com',
+  'luluvid.com',
+];
+
 const DEFAULT_REFERERS = [
   'https://vidara.to/',
   'https://vidara.so/',
@@ -48,6 +91,7 @@ const DEFAULT_REFERERS = [
   'https://lulustream.com/',
   'https://luluvdo.com/',
   'https://doodstream.com/',
+  'https://dood.to/',
   'https://ds2play.com/',
   'https://mixdrop.ag/',
   'https://mixdrop.co/',
@@ -56,6 +100,7 @@ const DEFAULT_REFERERS = [
   'https://megaplay.buzz/',
   'https://vidtube.site/',
   'https://filesforever.link/',
+  'https://pro.theneozen.com/',
   'https://abyssplayer.com/',
   'https://player.abyssplayer.com/',
   'https://cloudy.upns.one/',
@@ -209,6 +254,81 @@ export function parseSafeHttpsUrl(rawUrl?: string | null): URL | null {
   return parsed;
 }
 
+const MAX_INLINE_PLAYLIST_BYTES = 16384;
+
+function getConfiguredProxySecret(): string {
+  return (process.env.STREAM_PROXY_SECRET || '').trim();
+}
+
+export function signProxyUrl(rawUrl: string): string {
+  const secret = getConfiguredProxySecret();
+  if (!secret || !rawUrl) return '';
+  return crypto
+    .createHmac('sha256', secret)
+    .update(rawUrl)
+    .digest('base64url')
+    .slice(0, 22);
+}
+
+export function verifyProxySignature(
+  rawUrl: string,
+  sig?: string | null
+): boolean {
+  const secret = getConfiguredProxySecret();
+  if (!secret || !sig || !rawUrl) return false;
+  const expected = signProxyUrl(rawUrl);
+  if (!expected || sig.length !== expected.length) return false;
+  try {
+    return crypto.timingSafeEqual(
+      Buffer.from(sig, 'utf8'),
+      Buffer.from(expected, 'utf8')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function encodeInlinePlaylist(m3u8Text: string): string {
+  return Buffer.from(m3u8Text, 'utf8').toString('base64url');
+}
+
+export function decodeInlinePlaylist(encoded?: string | null): string | null {
+  if (!encoded || typeof encoded !== 'string') return null;
+  if (encoded.length > MAX_INLINE_PLAYLIST_BYTES) return null;
+  if (!/^[A-Za-z0-9_-]+$/.test(encoded)) return null;
+  try {
+    const text = Buffer.from(encoded, 'base64url').toString('utf8');
+    if (!text.startsWith('#EXTM3U')) return null;
+    const lines = text.split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (line.startsWith('#')) {
+        if (!/^#EXT[A-Z0-9-]+(?::.*)?$/i.test(line)) return null;
+        const uriMatch = line.match(/URI="([^"]+)"/g);
+        if (uriMatch) {
+          for (const entry of uriMatch) {
+            const inner = entry.slice(5, -1);
+            if (!inner.startsWith(`${PROXY_BASE}?`)) return null;
+          }
+        }
+        continue;
+      }
+      if (!line.startsWith(`${PROXY_BASE}?`)) return null;
+    }
+    return text;
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedCdnHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return ALLOWED_MEDIA_CDN_SUFFIXES.some(
+    (suffix) => host === suffix || host.endsWith(`.${suffix}`)
+  );
+}
+
 export function storeSyntheticPlaylist(m3u8Text: string): string {
   const {syntheticPlaylists} = getRegistry();
   const id = crypto.randomBytes(12).toString('hex');
@@ -275,10 +395,38 @@ export function registerAllowedReferer(rawRef: string): string {
   return originSlash;
 }
 
-export function isAllowedMediaUrl(rawUrl: string): boolean {
+export function isAllowedMediaUrl(
+  rawUrl: string,
+  sig?: string | null
+): boolean {
   const parsed = parseSafeHttpsUrl(rawUrl);
   if (!parsed) return false;
-  return getRegistry().allowedMediaHosts.has(parsed.hostname.toLowerCase());
+  const host = parsed.hostname.toLowerCase();
+  if (getRegistry().allowedMediaHosts.has(host)) return true;
+  if (isAllowedCdnHostname(host)) return true;
+  if (sig && verifyProxySignature(rawUrl, sig)) return true;
+  return false;
+}
+
+export function isAllowedRedirectUrl(
+  nextUrl: string,
+  initialUrl: string,
+  initialSig?: string | null
+): boolean {
+  if (isAllowedMediaUrl(nextUrl)) return true;
+  const nextParsed = parseSafeHttpsUrl(nextUrl);
+  const initParsed = parseSafeHttpsUrl(initialUrl);
+  if (!nextParsed || !initParsed) return false;
+  if (initialSig && verifyProxySignature(initialUrl, initialSig)) {
+    const nextParts = nextParsed.hostname.toLowerCase().split('.');
+    const initParts = initParsed.hostname.toLowerCase().split('.');
+    if (nextParts.length >= 2 && initParts.length >= 2) {
+      const nextRoot = nextParts.slice(-2).join('.');
+      const initRoot = initParts.slice(-2).join('.');
+      if (nextRoot === initRoot) return true;
+    }
+  }
+  return false;
 }
 
 export function sanitizeReferer(rawRef?: string | null): string {
@@ -308,6 +456,8 @@ export function buildProxyUrl(
   if (formatHint && formatHint !== 'embed') {
     params.set('format', formatHint);
   }
+  const sig = signProxyUrl(rawUrl);
+  if (sig) params.set('sig', sig);
   return `${proxyBase}?${params.toString()}`;
 }
 
@@ -942,12 +1092,14 @@ const RUMBLE_BW: Record<number, number> = {
   1080: 5000000,
 };
 
-export async function extractBlakiteStream(
+export async function extractBlakiteStreamDetailed(
   embedUrl: string,
   label = 'Server MultiQ',
   meta?: {language?: string; source?: string}
-): Promise<ExtractedStream | null> {
-  if (!isAnyHostMatch(embedUrl, ['blakiteapi.xyz', 'blakite.com'])) return null;
+): Promise<InternalExtractOutcome> {
+  if (!isAnyHostMatch(embedUrl, ['blakiteapi.xyz', 'blakite.com'])) {
+    return {stream: null, host: 'blakite', reason: 'Invalid Blakite URL'};
+  }
 
   try {
     const res = await fetch(embedUrl, {
@@ -959,20 +1111,34 @@ export async function extractBlakiteStream(
       signal: AbortSignal.timeout(8000),
       cache: 'no-store',
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      return {stream: null, host: 'blakite', reason: `HTTP ${res.status}`};
+    }
     const html = await res.text();
     const match = html.match(/window\.CFG=(\{[\s\S]*?\});/);
-    if (!match) return null;
+    if (!match) {
+      return {stream: null, host: 'blakite', reason: 'No CFG config found'};
+    }
 
-    let cfg: any;
+    let cfg: Record<string, unknown>;
     try {
       cfg = JSON.parse(match[1]);
     } catch {
-      return null;
+      return {stream: null, host: 'blakite', reason: 'Invalid CFG JSON'};
+    }
+
+    if (typeof cfg?.err === 'string' && cfg.err.trim()) {
+      return {
+        stream: null,
+        host: 'blakite',
+        reason: cfg.err.trim().slice(0, 80),
+      };
     }
 
     const dataId = String(cfg?.dataId || '').trim();
-    if (!dataId || !/^[A-Za-z0-9_/-]+$/.test(dataId)) return null;
+    if (!dataId || !/^[A-Za-z0-9_/-]+$/.test(dataId)) {
+      return {stream: null, host: 'blakite', reason: 'Content unavailable'};
+    }
 
     const base = 'https://hugh.cdn.rumble.cloud/video/';
     const isHls = String(cfg?.format || '').toUpperCase() === 'M3U8';
@@ -1001,7 +1167,7 @@ export async function extractBlakiteStream(
 
       if (variants.length === 0) {
         const count = Math.min(
-          parseInt(cfg?.qid, 10) || RUMBLE_ORDER.length,
+          parseInt(String(cfg?.qid || ''), 10) || RUMBLE_ORDER.length,
           RUMBLE_ORDER.length
         );
         for (let i = 0; i < count; i++) {
@@ -1014,7 +1180,9 @@ export async function extractBlakiteStream(
         }
       }
 
-      if (variants.length === 0) return null;
+      if (variants.length === 0) {
+        return {stream: null, host: 'blakite', reason: 'No HLS variants'};
+      }
       variants.sort((a, b) => a.height - b.height);
 
       const masterLines = ['#EXTM3U', '#EXT-X-VERSION:3'];
@@ -1028,26 +1196,37 @@ export async function extractBlakiteStream(
           buildProxyUrl(v.url, 'https://blakiteapi.xyz/', 'hls')
         );
       }
-      const playlistId = storeSyntheticPlaylist(masterLines.join('\n'));
+      const m3u8Text = masterLines.join('\n');
+      const encoded = encodeInlinePlaylist(m3u8Text);
+      const masterUrl =
+        encoded.length <= MAX_INLINE_PLAYLIST_BYTES
+          ? `${MASTER_BASE}/inline?d=${encodeURIComponent(encoded)}&format=hls`
+          : `${MASTER_BASE}/${storeSyntheticPlaylist(m3u8Text)}?format=hls`;
       const highest = variants[variants.length - 1];
 
       return {
-        name: `${label} (${variants[0].height}p–${highest.height}p HLS)`,
-        server: label,
         host: 'blakite',
-        type: 'hls',
-        format: 'hls',
-        directUrl: highest.url,
-        proxyUrl: `${MASTER_BASE}/${playlistId}?format=hls`,
-        originalUrl: embedUrl,
-        language: meta?.language,
-        source: meta?.source,
-        thumbnail: poster,
-        subtitles: [],
+        stream: {
+          name: `${label} (${variants[0].height}p–${highest.height}p HLS)`,
+          server: label,
+          host: 'blakite',
+          type: 'hls',
+          format: 'hls',
+          directUrl: highest.url,
+          proxyUrl: masterUrl,
+          originalUrl: embedUrl,
+          language: meta?.language,
+          source: meta?.source,
+          thumbnail: poster,
+          subtitles: [],
+        },
       };
     }
 
-    const count = Math.min(parseInt(cfg?.qid, 10) || 3, RUMBLE_ORDER.length);
+    const count = Math.min(
+      parseInt(String(cfg?.qid || ''), 10) || 3,
+      RUMBLE_ORDER.length
+    );
     const qualities: ExtractedQuality[] = [];
     for (let i = count - 1; i >= 0; i--) {
       const height = RUMBLE_ORDER[i];
@@ -1062,26 +1241,210 @@ export async function extractBlakiteStream(
         });
       }
     }
-    if (qualities.length === 0) return null;
+    if (qualities.length === 0) {
+      return {stream: null, host: 'blakite', reason: 'No MP4 qualities'};
+    }
 
     const top = qualities[0];
     return {
-      name: `${label} (${top.label} MP4)`,
-      server: label,
       host: 'blakite',
-      type: 'mp4',
-      format: 'mp4',
-      directUrl: top.directUrl,
-      proxyUrl: top.url,
-      originalUrl: embedUrl,
-      language: meta?.language,
-      source: meta?.source,
-      qualities,
-      thumbnail: poster,
-      subtitles: [],
+      stream: {
+        name: `${label} (${top.label} MP4)`,
+        server: label,
+        host: 'blakite',
+        type: 'mp4',
+        format: 'mp4',
+        directUrl: top.directUrl,
+        proxyUrl: top.url,
+        originalUrl: embedUrl,
+        language: meta?.language,
+        source: meta?.source,
+        qualities,
+        thumbnail: poster,
+        subtitles: [],
+      },
     };
   } catch {
-    return null;
+    return {stream: null, host: 'blakite', reason: 'Timeout or network error'};
+  }
+}
+
+export async function extractBlakiteStream(
+  embedUrl: string,
+  label = 'Server MultiQ',
+  meta?: {language?: string; source?: string}
+): Promise<ExtractedStream | null> {
+  const outcome = await extractBlakiteStreamDetailed(embedUrl, label, meta);
+  return outcome.stream;
+}
+
+function inferQualityLabelFromText(text: string): {
+  label: string;
+  height: number;
+} {
+  let decoded = text;
+  try {
+    decoded = decodeURIComponent(text);
+  } catch {
+    // keep raw
+  }
+  const m = decoded.match(/\b(2160|1440|1080|720|480|360)p\b/i);
+  if (m) {
+    const h = parseInt(m[1], 10);
+    return {label: `${h}p`, height: h};
+  }
+  if (/\b4k\b/i.test(decoded)) return {label: '2160p', height: 2160};
+  return {label: 'HD', height: 720};
+}
+
+export async function extractFilesForeverStreamDetailed(
+  embedUrl: string,
+  label = 'FilesForever',
+  meta?: {language?: string; source?: string}
+): Promise<InternalExtractOutcome> {
+  const safeEmbed = parseSafeHttpsUrl(embedUrl);
+  if (!safeEmbed) {
+    return {stream: null, host: 'filesforever', reason: 'Invalid URL'};
+  }
+
+  const idMatch = safeEmbed.pathname.match(
+    /\/(?:embed|file|files|svid|v)\/([A-Za-z0-9_-]+)/i
+  );
+  if (!idMatch) {
+    return {stream: null, host: 'filesforever', reason: 'No file ID found'};
+  }
+
+  const filePageUrl = `https://filesforever.link/file/${idMatch[1]}`;
+  try {
+    const res = await fetch(filePageUrl, {
+      headers: {
+        'User-Agent': CHROME_UA,
+        Referer: inferRefererForSource(meta?.source),
+        Accept: 'text/html,application/xhtml+xml,*/*',
+      },
+      signal: AbortSignal.timeout(8000),
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      return {
+        stream: null,
+        host: 'filesforever',
+        reason: `HTTP ${res.status}`,
+      };
+    }
+
+    const finalParsed = parseSafeHttpsUrl(res.url);
+    const safeRef =
+      (finalParsed ? registerAllowedReferer(finalParsed.origin) : '') ||
+      'https://filesforever.link/';
+    const html = await res.text();
+    const unescaped = unescapeInlineUrls(html);
+
+    const candidates = new Set<string>();
+    // Match href/src attributes and raw worker links pointing to video files (including ?name=...mkv)
+    for (const m of unescaped.matchAll(
+      /href=["'](https:\/\/[^"'<>\s]+)["']/gi
+    )) {
+      const candidate = normalizeCandidateUrl(m[1]);
+      if (!parseSafeHttpsUrl(candidate)) continue;
+      const fmt = detectStreamFormat(candidate);
+      if (fmt !== 'embed') {
+        candidates.add(candidate);
+      }
+    }
+    for (const m of unescaped.matchAll(
+      /https:\/\/[^\s"'<>]+\.(?:mkv|mp4|webm|m3u8|mpd)(?:\?[^\s"'<>]*)?/gi
+    )) {
+      const candidate = normalizeCandidateUrl(m[0]);
+      if (!parseSafeHttpsUrl(candidate)) continue;
+      const fmt = detectStreamFormat(candidate);
+      if (fmt !== 'embed') {
+        candidates.add(candidate);
+      }
+    }
+
+    if (candidates.size === 0) {
+      return {
+        stream: null,
+        host: 'filesforever',
+        reason: 'No direct file URL on /file page',
+      };
+    }
+
+    // Prefer highest quality first, verify upstream reachability (drops dead 404 CAMRips)
+    const ranked = Array.from(candidates)
+      .map((url) => ({
+        url,
+        fmt: detectStreamFormat(url),
+        q: inferQualityLabelFromText(url),
+      }))
+      .filter((c) => c.fmt !== 'embed')
+      .sort((a, b) => b.q.height - a.q.height);
+
+    let sawUnreachable = false;
+    for (const cand of ranked.slice(0, 4)) {
+      const ok = await isStreamReachable(cand.url, safeRef);
+      if (!ok) {
+        sawUnreachable = true;
+        continue;
+      }
+      if (!registerMediaHost(cand.url)) continue;
+
+      const type: ExtractedStreamType =
+        cand.fmt === 'hls' ||
+        cand.fmt === 'dash' ||
+        cand.fmt === 'mp4' ||
+        cand.fmt === 'webm' ||
+        cand.fmt === 'mkv'
+          ? cand.fmt
+          : 'mp4';
+
+      const proxied = buildProxyUrl(cand.url, safeRef, type);
+      const displayLabel = label.replace(/\s*\(\d+p\)\s*/i, ' ').trim();
+      return {
+        host: 'filesforever',
+        stream: {
+          name: `${displayLabel || 'FilesForever'} (${cand.q.label} ${type.toUpperCase()})`,
+          server: label,
+          host: 'filesforever',
+          type,
+          format: type,
+          directUrl: cand.url,
+          proxyUrl: proxied,
+          originalUrl: embedUrl,
+          language: meta?.language,
+          source: meta?.source,
+          ...(type === 'mp4' || type === 'mkv' || type === 'webm'
+            ? {
+                qualities: [
+                  {
+                    label: cand.q.label,
+                    height: cand.q.height,
+                    directUrl: cand.url,
+                    url: proxied,
+                  },
+                ],
+              }
+            : {}),
+          thumbnail: '',
+          subtitles: [],
+        },
+      };
+    }
+
+    return {
+      stream: null,
+      host: 'filesforever',
+      reason: sawUnreachable
+        ? 'File unavailable upstream (404)'
+        : 'No playable file mirror',
+    };
+  } catch {
+    return {
+      stream: null,
+      host: 'filesforever',
+      reason: 'Timeout or network error',
+    };
   }
 }
 
@@ -1594,11 +1957,12 @@ export async function extractDirectStreamsDetailed(
     if (isAnyHostMatch(rawUrl, ['blakiteapi.xyz', 'blakite.com'])) {
       tasks.push({
         input: {label, rawUrl, source: srv?.source},
-        promise: extractBlakiteStream(rawUrl, label, meta).then((stream) => ({
-          stream,
-          host: 'blakite',
-          reason: stream ? undefined : 'No CFG stream found',
-        })),
+        promise: extractBlakiteStreamDetailed(rawUrl, label, meta),
+      });
+    } else if (isAnyHostMatch(rawUrl, ['filesforever.link', 'pro.theneozen.com'])) {
+      tasks.push({
+        input: {label, rawUrl, source: srv?.source},
+        promise: extractFilesForeverStreamDetailed(rawUrl, label, meta),
       });
     } else if (isHostMatch(rawUrl, 'ravok.buzz')) {
       tasks.push({

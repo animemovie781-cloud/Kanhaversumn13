@@ -37,6 +37,9 @@ export function MoviePlayerView({routeId}: {routeId?: string}) {
   const [dropdownClosing, setDropdownClosing] = useState(false);
   const [backdropUrl, setBackdropUrl] = useState('');
   const [mediaTitle, setMediaTitle] = useState('Stream');
+  const [tmdbId, setTmdbId] = useState(() =>
+    /^\d{1,12}$/.test(resolvedId) ? resolvedId : ''
+  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [hideCursor, setHideCursor] = useState(false);
 
@@ -83,11 +86,16 @@ export function MoviePlayerView({routeId}: {routeId?: string}) {
     });
   }, []);
 
+  const extractorMedia = useMemo(
+    () => ({type: 'movie' as const, tmdbId}),
+    [tmdbId]
+  );
+
   const {
     extracting,
     stats: extractStats,
     reextract,
-  } = useStreamExtractor(streams, handleExtracted);
+  } = useStreamExtractor(streams, handleExtracted, extractorMedia);
 
   const closeDropdown = () => {
     setDropdownClosing(true);
@@ -170,6 +178,7 @@ export function MoviePlayerView({routeId}: {routeId?: string}) {
       setExtractedStreams([]);
       setSelectedIndex(0);
       setSelectedLink(null);
+      setTmdbId(/^\d{1,12}$/.test(resolvedId) ? resolvedId : '');
 
       try {
         const result = await anifetchService.getMovieMedia(
@@ -180,6 +189,10 @@ export function MoviePlayerView({routeId}: {routeId?: string}) {
             if (partial.title) {
               setMediaTitle(partial.title);
               document.title = `Watching ${partial.title}`;
+            }
+            if (partial.tmdbMeta?.id) {
+              const idStr = String(partial.tmdbMeta.id).trim();
+              if (/^\d{1,12}$/.test(idStr)) setTmdbId(idStr);
             }
             const bg =
               partial.tmdbMeta?.backdropUrl ||
@@ -203,6 +216,10 @@ export function MoviePlayerView({routeId}: {routeId?: string}) {
         if (result.title) {
           setMediaTitle(result.title);
           document.title = `Watching ${result.title}`;
+        }
+        if (result.tmdbMeta?.id) {
+          const idStr = String(result.tmdbMeta.id).trim();
+          if (/^\d{1,12}$/.test(idStr)) setTmdbId(idStr);
         }
         const bg =
           result.tmdbMeta?.backdropUrl ||

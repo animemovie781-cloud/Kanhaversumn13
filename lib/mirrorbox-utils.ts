@@ -372,7 +372,7 @@ export function detectStreamFormat(
   const lowerQuery = search.toLowerCase();
 
   if (
-    /\/api\/hls-master\/[a-f0-9]+/i.test(lowerPath) ||
+    /\/api\/hls-master\/(?:inline|[a-f0-9]+)/i.test(lowerPath) ||
     /\.m3u8?$/i.test(lowerPath) ||
     /[?&](?:format|type|ext|mime)=(?:hls|m3u8|application\/x-mpegurl)/i.test(
       lowerQuery
@@ -411,6 +411,24 @@ export function detectStreamFormat(
     /[?&](?:format|type|ext)=(?:mp4|m4v|mov)\b/i.test(lowerQuery)
   ) {
     return 'mp4';
+  }
+
+  // Inspect filename-bearing query params (e.g. Workers ?id=...&name=movie_1080p.mkv)
+  if (search) {
+    try {
+      const params = new URLSearchParams(search);
+      for (const key of ['name', 'filename', 'file', 'title']) {
+        const val = (params.get(key) || '').trim().toLowerCase();
+        if (!val) continue;
+        if (/\.m3u8?$/.test(val)) return 'hls';
+        if (/\.mpd$/.test(val)) return 'dash';
+        if (/\.mkv$/.test(val)) return 'mkv';
+        if (/\.webm$/.test(val)) return 'webm';
+        if (/\.(?:mp4|m4v|mov)$/.test(val)) return 'mp4';
+      }
+    } catch {
+      // ignore malformed query string
+    }
   }
 
   // Inspect nested ?url= target when pointing at /api/hls-proxy

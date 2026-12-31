@@ -219,6 +219,16 @@ test('detectStreamFormat identifies HLS, DASH, MP4, MKV, WebM, and embed URLs', 
     'hls'
   );
   assert.equal(
+    detectStreamFormat(
+      'https://icy-feather-221c.jakcminasi.workers.dev/?id=abc&name=%5BToonhub4u%5D+Suzume+2022+1080p.mkv'
+    ),
+    'mkv'
+  );
+  assert.equal(
+    detectStreamFormat('/api/hls-master/inline?d=I0VYVE0zVQ&format=hls'),
+    'hls'
+  );
+  assert.equal(
     detectStreamFormat('https://cdn.example.com/video/123', 'application/dash+xml'),
     'dash'
   );

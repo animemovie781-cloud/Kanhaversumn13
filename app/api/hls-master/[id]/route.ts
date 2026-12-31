@@ -1,14 +1,21 @@
 import {NextRequest, NextResponse} from 'next/server';
-import {getSyntheticPlaylist} from '@/lib/stream-extractor';
+import {
+  decodeInlinePlaylist,
+  getSyntheticPlaylist,
+} from '@/lib/stream-extractor';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   context: {params: Promise<{id: string}>}
 ) {
   const {id} = await context.params;
-  const playlist = getSyntheticPlaylist((id || '').trim());
+  const cleanId = (id || '').trim();
+  const playlist =
+    cleanId === 'inline'
+      ? decodeInlinePlaylist(req.nextUrl.searchParams.get('d'))
+      : getSyntheticPlaylist(cleanId);
 
   if (!playlist) {
     return new NextResponse('Playlist expired or not found', {status: 404});

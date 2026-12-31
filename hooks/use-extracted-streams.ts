@@ -50,15 +50,34 @@ export interface ExtractorStats {
   };
 }
 
+export interface ExtractorMediaMeta {
+  type: 'movie' | 'tv';
+  tmdbId?: string;
+  season?: number;
+  episode?: number;
+}
+
 export function useStreamExtractor(
   streams: StreamItem[],
-  onExtracted: (extracted: StreamItem[]) => void
+  onExtracted: (extracted: StreamItem[]) => void,
+  media?: ExtractorMediaMeta
 ) {
   const attemptedRef = useRef<Set<string>>(new Set());
+  const attemptedMediaRef = useRef<string | null>(null);
   const onExtractedRef = useRef(onExtracted);
   const [extracting, setExtracting] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
   const [reports, setReports] = useState<ExtractorReport[]>([]);
+
+  const mediaType = media?.type;
+  const mediaTmdbId = media?.tmdbId && /^\d{1,12}$/.test(media.tmdbId)
+    ? media.tmdbId
+    : '';
+  const mediaSeason = media?.season;
+  const mediaEpisode = media?.episode;
+  const mediaKey = mediaTmdbId
+    ? `${mediaType}:${mediaTmdbId}:${mediaSeason || 0}:${mediaEpisode || 0}`
+    : '';
 
   const activeReports = useMemo(
     () => (streams.length === 0 ? [] : reports),
@@ -95,11 +114,13 @@ export function useStreamExtractor(
   useEffect(() => {
     if (streams.length === 0) {
       attemptedRef.current.clear();
+      attemptedMediaRef.current = null;
     }
   }, [streams.length]);
 
   const reextract = useCallback(() => {
     attemptedRef.current.clear();
+    attemptedMediaRef.current = null;
     setReports([]);
     setRetryToken((t) => t + 1);
   }, []);
@@ -112,10 +133,18 @@ export function useStreamExtractor(
       return !attemptedRef.current.has(s.link);
     });
 
-    if (pending.length === 0) return;
+    const needsMediaEnrichment =
+      !!mediaKey &&
+      attemptedMediaRef.current !== mediaKey &&
+      streams.length > 0;
+
+    if (pending.length === 0 && !needsMediaEnrichment) return;
 
     for (const s of pending) {
       attemptedRef.current.add(s.link);
+    }
+    if (needsMediaEnrichment) {
+      attemptedMediaRef.current = mediaKey;
     }
 
     let cancelled = false;
@@ -133,6 +162,16 @@ export function useStreamExtractor(
               language: s.language,
               source: s.source,
             })),
+            ...(needsMediaEnrichment && mediaType && mediaTmdbId
+              ? {
+                  media: {
+                    type: mediaType,
+                    tmdbId: mediaTmdbId,
+                    season: mediaSeason,
+                    episode: mediaEpisode,
+                  },
+                }
+              : {}),
           }),
         });
         if (!res.ok || cancelled) return;
@@ -181,7 +220,7 @@ export function useStreamExtractor(
     return () => {
       cancelled = true;
     };
-  }, [streams, retryToken]);
+  }, [streams, retryToken, mediaKey, mediaType, mediaTmdbId, mediaSeason, mediaEpisode]);
 
   return {
     extracting: streams.length > 0 && extracting,

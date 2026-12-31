@@ -54,6 +54,9 @@ export function TVPlayerView({
   const [dropdownClosing, setDropdownClosing] = useState(false);
   const [backdropUrl, setBackdropUrl] = useState('');
   const [mediaTitle, setMediaTitle] = useState('Stream Episode');
+  const [tmdbId, setTmdbId] = useState(() =>
+    /^\d{1,12}$/.test(resolvedId) ? resolvedId : ''
+  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [hideCursor, setHideCursor] = useState(false);
 
@@ -100,11 +103,21 @@ export function TVPlayerView({
     });
   }, []);
 
+  const extractorMedia = useMemo(
+    () => ({
+      type: 'tv' as const,
+      tmdbId,
+      season: Number.isFinite(seasonNum) ? seasonNum : undefined,
+      episode: Number.isFinite(episodeNum) ? episodeNum : undefined,
+    }),
+    [tmdbId, seasonNum, episodeNum]
+  );
+
   const {
     extracting,
     stats: extractStats,
     reextract,
-  } = useStreamExtractor(streams, handleExtracted);
+  } = useStreamExtractor(streams, handleExtracted, extractorMedia);
 
   const closeDropdown = () => {
     setDropdownClosing(true);
@@ -187,6 +200,7 @@ export function TVPlayerView({
       setExtractedStreams([]);
       setSelectedIndex(0);
       setSelectedLink(null);
+      setTmdbId(/^\d{1,12}$/.test(resolvedId) ? resolvedId : '');
 
       try {
         const result = await anifetchService.getTVEpisodeMedia(
@@ -199,6 +213,10 @@ export function TVPlayerView({
             if (partial.title) {
               setMediaTitle(partial.title);
               document.title = `Watching ${partial.title}`;
+            }
+            if (partial.tmdbMeta?.id) {
+              const idStr = String(partial.tmdbMeta.id).trim();
+              if (/^\d{1,12}$/.test(idStr)) setTmdbId(idStr);
             }
             const bg =
               partial.tmdbMeta?.backdropUrl ||
@@ -222,6 +240,10 @@ export function TVPlayerView({
         if (result.title) {
           setMediaTitle(result.title);
           document.title = `Watching ${result.title}`;
+        }
+        if (result.tmdbMeta?.id) {
+          const idStr = String(result.tmdbMeta.id).trim();
+          if (/^\d{1,12}$/.test(idStr)) setTmdbId(idStr);
         }
         const bg =
           result.tmdbMeta?.backdropUrl ||
