@@ -100,7 +100,11 @@ export function TVPlayerView({
     });
   }, []);
 
-  useStreamExtractor(streams, handleExtracted);
+  const {
+    extracting,
+    stats: extractStats,
+    reextract,
+  } = useStreamExtractor(streams, handleExtracted);
 
   const closeDropdown = () => {
     setDropdownClosing(true);
@@ -297,6 +301,9 @@ export function TVPlayerView({
             onOpen={openDropdown}
             onClose={closeDropdown}
             onSelectServer={handleSelectServer}
+            extracting={extracting}
+            extractStats={extractStats}
+            onReextract={reextract}
           />
         </div>
       )}

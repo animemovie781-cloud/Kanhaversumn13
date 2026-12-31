@@ -1,6 +1,6 @@
 'use client';
 
-import {useEffect, useRef} from 'react';
+import {useEffect, useRef, useState, useCallback, useMemo} from 'react';
 import {
   isDirectStreamUrl,
   type StreamFormat,
@@ -25,23 +25,84 @@ interface ExtractedApiSource {
   qualities?: StreamQuality[];
 }
 
+export interface ExtractorReport {
+  server: string;
+  originalUrl: string;
+  host: string;
+  status: 'extracted' | 'direct' | 'embed_fallback';
+  format: StreamFormat;
+  name?: string;
+  source?: string;
+  reason?: string;
+}
+
+export interface ExtractorStats {
+  total: number;
+  extracted: number;
+  direct: number;
+  fallback: number;
+  byFormat: {
+    hls: number;
+    dash: number;
+    mp4: number;
+    webm: number;
+    mkv: number;
+  };
+}
+
 export function useStreamExtractor(
   streams: StreamItem[],
   onExtracted: (extracted: StreamItem[]) => void
 ) {
   const attemptedRef = useRef<Set<string>>(new Set());
   const onExtractedRef = useRef(onExtracted);
+  const [extracting, setExtracting] = useState(false);
+  const [retryToken, setRetryToken] = useState(0);
+  const [reports, setReports] = useState<ExtractorReport[]>([]);
+
+  const activeReports = useMemo(
+    () => (streams.length === 0 ? [] : reports),
+    [streams.length, reports]
+  );
+
+  const stats = useMemo<ExtractorStats | null>(() => {
+    if (activeReports.length === 0) return null;
+    const byFormat = {hls: 0, dash: 0, mp4: 0, webm: 0, mkv: 0};
+    let extracted = 0;
+    let direct = 0;
+    let fallback = 0;
+    for (const item of activeReports) {
+      if (item.status === 'extracted') extracted += 1;
+      else if (item.status === 'direct') direct += 1;
+      else fallback += 1;
+      if (item.format in byFormat) {
+        byFormat[item.format as keyof typeof byFormat] += 1;
+      }
+    }
+    return {
+      total: activeReports.length,
+      extracted,
+      direct,
+      fallback,
+      byFormat,
+    };
+  }, [activeReports]);
 
   useEffect(() => {
     onExtractedRef.current = onExtracted;
   }, [onExtracted]);
 
-  // Reset attempt cache whenever the streams list is completely cleared
   useEffect(() => {
     if (streams.length === 0) {
       attemptedRef.current.clear();
     }
   }, [streams.length]);
+
+  const reextract = useCallback(() => {
+    attemptedRef.current.clear();
+    setReports([]);
+    setRetryToken((t) => t + 1);
+  }, []);
 
   useEffect(() => {
     const pending = streams.filter((s) => {
@@ -60,6 +121,7 @@ export function useStreamExtractor(
     let cancelled = false;
 
     (async () => {
+      if (!cancelled) setExtracting(true);
       try {
         const res = await fetch('/api/extract', {
           method: 'POST',
@@ -78,6 +140,18 @@ export function useStreamExtractor(
         const sources: ExtractedApiSource[] = Array.isArray(data?.sources)
           ? data.sources
           : [];
+        const nextReports: ExtractorReport[] = Array.isArray(data?.results)
+          ? data.results
+          : [];
+
+        if (!cancelled && nextReports.length > 0) {
+          setReports((prev) => {
+            const map = new Map(prev.map((r) => [r.originalUrl, r]));
+            for (const r of nextReports) map.set(r.originalUrl, r);
+            return Array.from(map.values());
+          });
+        }
+
         if (sources.length === 0 || cancelled) return;
 
         const mapped: StreamItem[] = sources.map((src) => ({
@@ -97,11 +171,22 @@ export function useStreamExtractor(
         onExtractedRef.current(mapped);
       } catch {
         // silent fallback to original embed iframes
+      } finally {
+        if (!cancelled) {
+          setExtracting(false);
+        }
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [streams]);
+  }, [streams, retryToken]);
+
+  return {
+    extracting: streams.length > 0 && extracting,
+    reports: activeReports,
+    stats,
+    reextract,
+  };
 }

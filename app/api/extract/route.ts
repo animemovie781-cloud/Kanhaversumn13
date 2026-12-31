@@ -1,6 +1,6 @@
 import {NextRequest, NextResponse} from 'next/server';
 import {
-  extractDirectStreams,
+  extractDirectStreamsDetailed,
   type ExtractorInputServer,
 } from '@/lib/stream-extractor';
 import {sanitizeUrl} from '@/lib/mirrorbox-utils';
@@ -10,19 +10,32 @@ export const dynamic = 'force-dynamic';
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json().catch(() => null);
-    const rawServers: unknown[] = Array.isArray(body?.servers) ? body.servers : [];
+    const rawServers: unknown[] = Array.isArray(body?.servers)
+      ? body.servers
+      : [];
 
     if (rawServers.length === 0) {
       return NextResponse.json({
         success: true,
         sources: [],
+        results: [],
+        stats: {
+          total: 0,
+          extracted: 0,
+          direct: 0,
+          fallback: 0,
+          byFormat: {hls: 0, dash: 0, mp4: 0, webm: 0, mkv: 0},
+        },
         count: 0,
       });
     }
 
     const servers: ExtractorInputServer[] = rawServers
-      .slice(0, 25)
-      .filter((s: unknown): s is Record<string, unknown> => !!s && typeof s === 'object')
+      .slice(0, 40)
+      .filter(
+        (s: unknown): s is Record<string, unknown> =>
+          !!s && typeof s === 'object'
+      )
       .map((s: Record<string, unknown>) => ({
         server: typeof s.server === 'string' ? s.server : undefined,
         name: typeof s.name === 'string' ? s.name : undefined,
@@ -32,15 +45,23 @@ export async function POST(req: NextRequest) {
         source: typeof s.source === 'string' ? s.source : undefined,
       }));
 
-    const sources = await extractDirectStreams(servers);
+    const {sources, results, stats} =
+      await extractDirectStreamsDetailed(servers);
     return NextResponse.json({
       success: true,
       sources,
+      results,
+      stats,
       count: sources.length,
     });
   } catch {
     return NextResponse.json(
-      {success: false, error: 'Failed to extract streams', sources: []},
+      {
+        success: false,
+        error: 'Failed to extract streams',
+        sources: [],
+        results: [],
+      },
       {status: 500}
     );
   }
@@ -49,27 +70,43 @@ export async function POST(req: NextRequest) {
 export async function GET(req: NextRequest) {
   const {searchParams} = new URL(req.url);
   const targetUrl = sanitizeUrl(searchParams.get('url') || '');
-  const label = (searchParams.get('name') || searchParams.get('server') || '').trim();
+  const label = (
+    searchParams.get('name') ||
+    searchParams.get('server') ||
+    ''
+  ).trim();
 
   if (!targetUrl) {
     return NextResponse.json(
-      {success: false, error: 'Missing url parameter', sources: []},
+      {
+        success: false,
+        error: 'Missing url parameter',
+        sources: [],
+        results: [],
+      },
       {status: 400}
     );
   }
 
   try {
-    const sources = await extractDirectStreams([
+    const {sources, results, stats} = await extractDirectStreamsDetailed([
       {url: targetUrl, server: label || undefined},
     ]);
     return NextResponse.json({
       success: true,
       sources,
+      results,
+      stats,
       count: sources.length,
     });
   } catch {
     return NextResponse.json(
-      {success: false, error: 'Failed to extract stream', sources: []},
+      {
+        success: false,
+        error: 'Failed to extract stream',
+        sources: [],
+        results: [],
+      },
       {status: 500}
     );
   }

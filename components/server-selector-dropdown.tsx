@@ -1,12 +1,22 @@
 'use client';
 
 import React, {useState, useMemo} from 'react';
-import {Layers, LayoutGrid, X, Check, Play, Zap} from 'lucide-react';
+import {
+  Layers,
+  LayoutGrid,
+  X,
+  Check,
+  Play,
+  Zap,
+  RefreshCw,
+  Loader2,
+} from 'lucide-react';
 import {
   formatServerLabel,
   getStreamFormatBadge,
   type StreamItem,
 } from '@/lib/mirrorbox-utils';
+import type {ExtractorStats} from '@/hooks/use-extracted-streams';
 
 type ProviderTab =
   | 'all'
@@ -29,6 +39,9 @@ interface ServerSelectorDropdownProps {
   onOpen: () => void;
   onClose: () => void;
   onSelectServer: (index: number) => void;
+  extracting?: boolean;
+  extractStats?: ExtractorStats | null;
+  onReextract?: () => void;
 }
 
 export function ServerSelectorDropdown({
@@ -39,6 +52,9 @@ export function ServerSelectorDropdown({
   onOpen,
   onClose,
   onSelectServer,
+  extracting,
+  extractStats,
+  onReextract,
 }: ServerSelectorDropdownProps) {
   const [activeTab, setActiveTab] = useState<ProviderTab>('all');
 
@@ -257,23 +273,77 @@ export function ServerSelectorDropdown({
           </svg>
 
           {/* Header */}
-          <div className="relative z-10 shrink-0 px-4 sm:px-5 pt-3.5 sm:pt-4 pb-2.5 flex items-center justify-between">
-            <div className="flex items-center gap-2.5 sm:gap-3">
-              <Layers className="w-5 h-5 sm:w-6 sm:h-6 text-white stroke-[2.2]" />
-              <span className="text-[16px] sm:text-[19px] font-bold tracking-tight text-white tabular-nums">
+          <div className="relative z-10 shrink-0 px-4 sm:px-5 pt-3.5 sm:pt-4 pb-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <Layers className="w-5 h-5 sm:w-6 sm:h-6 text-white stroke-[2.2] shrink-0" />
+              <span className="text-[16px] sm:text-[19px] font-bold tracking-tight text-white tabular-nums truncate">
                 Servers ({streams.length})
               </span>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 -mr-1 rounded-full text-white/80 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
-              title="Close"
-              aria-label="Close server list"
-            >
-              <X className="w-5 h-5 text-white" />
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              {onReextract && (
+                <button
+                  type="button"
+                  onClick={onReextract}
+                  disabled={!!extracting}
+                  className="p-1.5 rounded-full text-white/75 hover:text-white hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-50"
+                  title="Re-extract direct streams (HLS / DASH / MP4)"
+                  aria-label="Re-extract direct streams"
+                >
+                  {extracting ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+                  ) : (
+                    <RefreshCw className="w-4 h-4" />
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 -mr-1 rounded-full text-white/80 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                title="Close"
+                aria-label="Close server list"
+              >
+                <X className="w-5 h-5 text-white" />
+              </button>
+            </div>
           </div>
+
+          {/* Extractor Format Summary */}
+          {(extracting || (extractStats && extractStats.total > 0)) && (
+            <div className="relative z-10 shrink-0 px-4 sm:px-5 pb-2 flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-semibold">
+              {extracting ? (
+                <span className="flex items-center gap-1.5 text-emerald-300/90">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  Extracting HLS / DASH / MP4 streams...
+                </span>
+              ) : extractStats ? (
+                <div className="flex items-center gap-1.5 flex-wrap text-white/70">
+                  <span className="text-emerald-300">
+                    {extractStats.extracted + extractStats.direct} Direct
+                  </span>
+                  {extractStats.byFormat.hls > 0 && (
+                    <span className="text-white/55">
+                      • {extractStats.byFormat.hls} HLS
+                    </span>
+                  )}
+                  {extractStats.byFormat.dash > 0 && (
+                    <span className="text-white/55">
+                      • {extractStats.byFormat.dash} DASH
+                    </span>
+                  )}
+                  {extractStats.byFormat.mp4 > 0 && (
+                    <span className="text-white/55">
+                      • {extractStats.byFormat.mp4} MP4
+                    </span>
+                  )}
+                  <span className="text-white/40">
+                    • {extractStats.fallback} Embed
+                  </span>
+                </div>
+              ) : null}
+            </div>
+          )}
 
           {/* Source Category Pill Tabs */}
           <div className="relative z-10 shrink-0 px-3.5 sm:px-4 pb-2.5">
