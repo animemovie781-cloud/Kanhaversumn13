@@ -3,12 +3,32 @@ export interface ParsedAnimeId {
   id: number;
 }
 
+export interface StreamSubtitle {
+  label: string;
+  lang: string;
+  url: string;
+  directUrl?: string;
+}
+
+export interface StreamQuality {
+  label: string;
+  height: number;
+  url: string;
+  directUrl?: string;
+}
+
 export interface StreamItem {
   server: string;
   language?: string;
   link: string;
   is_bypassed?: boolean;
   source?: string;
+  format?: StreamFormat;
+  directUrl?: string;
+  originalLink?: string;
+  subtitles?: StreamSubtitle[];
+  qualities?: StreamQuality[];
+  isExtracted?: boolean;
 }
 
 export interface DownloadItem {
@@ -352,6 +372,7 @@ export function detectStreamFormat(
   const lowerQuery = search.toLowerCase();
 
   if (
+    /\/api\/hls-master\/[a-f0-9]+/i.test(lowerPath) ||
     /\.m3u8?$/i.test(lowerPath) ||
     /[?&](?:format|type|ext|mime)=(?:hls|m3u8|application\/x-mpegurl)/i.test(
       lowerQuery
@@ -390,6 +411,19 @@ export function detectStreamFormat(
     /[?&](?:format|type|ext)=(?:mp4|m4v|mov)\b/i.test(lowerQuery)
   ) {
     return 'mp4';
+  }
+
+  // Inspect nested ?url= target when pointing at /api/hls-proxy
+  if (lowerPath.startsWith('/api/hls-proxy')) {
+    try {
+      const params = new URLSearchParams(search);
+      const inner = params.get('url');
+      if (inner && inner !== clean) {
+        return detectStreamFormat(inner);
+      }
+    } catch {
+      // ignore
+    }
   }
 
   return 'embed';

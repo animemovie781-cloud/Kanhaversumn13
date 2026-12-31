@@ -20,6 +20,8 @@ import {
   detectStreamFormat,
   getStreamFormatBadge,
   type StreamFormat,
+  type StreamQuality,
+  type StreamSubtitle,
 } from '@/lib/mirrorbox-utils';
 
 interface QualityOption {
@@ -36,6 +38,9 @@ interface DirectVideoPlayerProps {
   src: string;
   title: string;
   poster?: string;
+  formatHint?: StreamFormat;
+  subtitles?: StreamSubtitle[];
+  mp4Qualities?: StreamQuality[];
   onReady?: () => void;
   onError?: () => void;
 }
@@ -55,6 +60,9 @@ export function DirectVideoPlayer({
   src,
   title,
   poster,
+  formatHint,
+  subtitles,
+  mp4Qualities,
   onReady,
   onError,
 }: DirectVideoPlayerProps) {
@@ -71,14 +79,12 @@ export function DirectVideoPlayer({
     onErrorRef.current = onError;
   }, [onReady, onError]);
 
+  const initialDetected: StreamFormat =
+    formatHint && formatHint !== 'embed' ? formatHint : detectStreamFormat(src);
   const [prevSrc, setPrevSrc] = useState(src);
   const [resolvedUrl, setResolvedUrl] = useState(src);
-  const [format, setFormat] = useState<StreamFormat>(() =>
-    detectStreamFormat(src)
-  );
-  const [probing, setProbing] = useState(
-    () => detectStreamFormat(src) === 'embed'
-  );
+  const [format, setFormat] = useState<StreamFormat>(initialDetected);
+  const [probing, setProbing] = useState(initialDetected === 'embed');
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
@@ -94,8 +100,11 @@ export function DirectVideoPlayer({
   const [activeQuality, setActiveQuality] = useState<number>(-1);
   const [audioTracks, setAudioTracks] = useState<AudioTrackOption[]>([]);
   const [activeAudioTrack, setActiveAudioTrack] = useState<number>(0);
+  const [activeSubtitle, setActiveSubtitle] = useState<number>(-1);
+  const [activeMp4Quality, setActiveMp4Quality] = useState<number>(0);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const pendingSeekRef = useRef<number | null>(null);
 
   const showControlsTemporarily = useCallback(() => {
     setControlsVisible(true);
@@ -117,8 +126,13 @@ export function DirectVideoPlayer({
     setAudioTracks([]);
     setActiveQuality(-1);
     setActiveAudioTrack(0);
+    setActiveSubtitle(-1);
+    setActiveMp4Quality(0);
     setBuffering(true);
-    const detected = detectStreamFormat(src);
+    const detected: StreamFormat =
+      formatHint && formatHint !== 'embed'
+        ? formatHint
+        : detectStreamFormat(src);
     if (detected !== 'embed') {
       setResolvedUrl(src);
       setFormat(detected);
@@ -130,7 +144,11 @@ export function DirectVideoPlayer({
 
   // Probe unknown extensions if needed
   useEffect(() => {
-    if (detectStreamFormat(src) !== 'embed') return;
+    const knownFormat: StreamFormat =
+      formatHint && formatHint !== 'embed'
+        ? formatHint
+        : detectStreamFormat(src);
+    if (knownFormat !== 'embed') return;
     let cancelled = false;
 
     (async () => {
@@ -160,7 +178,7 @@ export function DirectVideoPlayer({
     return () => {
       cancelled = true;
     };
-  }, [src]);
+  }, [src, formatHint]);
 
   // Attach HLS / DASH / Native Media Engine
   useEffect(() => {
@@ -190,6 +208,17 @@ export function DirectVideoPlayer({
 
     const startNative = (url: string) => {
       video.src = url;
+      const resumeAt = pendingSeekRef.current;
+      if (resumeAt !== null && resumeAt > 0) {
+        const restore = () => {
+          try {
+            video.currentTime = resumeAt;
+          } catch {}
+          pendingSeekRef.current = null;
+          video.removeEventListener('loadedmetadata', restore);
+        };
+        video.addEventListener('loadedmetadata', restore);
+      }
       video.play().catch(() => {});
     };
 
@@ -421,6 +450,31 @@ export function DirectVideoPlayer({
     setSettingsOpen(false);
   };
 
+  const handleSubtitleChange = (idx: number) => {
+    setActiveSubtitle(idx);
+    const v = videoRef.current;
+    if (v && v.textTracks) {
+      for (let i = 0; i < v.textTracks.length; i++) {
+        v.textTracks[i].mode = i === idx ? 'showing' : 'hidden';
+      }
+    }
+    setSettingsOpen(false);
+  };
+
+  const handleMp4QualityChange = (idx: number) => {
+    if (!mp4Qualities || !mp4Qualities[idx]) return;
+    const target = mp4Qualities[idx];
+    const v = videoRef.current;
+    if (v && isFinite(v.currentTime) && v.currentTime > 0) {
+      pendingSeekRef.current = v.currentTime;
+    }
+    setActiveMp4Quality(idx);
+    setStreamError(null);
+    setBuffering(true);
+    setResolvedUrl(target.url);
+    setSettingsOpen(false);
+  };
+
   const handleSpeedChange = (rate: number) => {
     setPlaybackRate(rate);
     if (videoRef.current) {
@@ -445,6 +499,12 @@ export function DirectVideoPlayer({
           isDirect: true,
         }
       : getStreamFormatBadge(resolvedUrl);
+  const safeSubtitles = Array.isArray(subtitles) ? subtitles : [];
+  const hasMp4Qualities =
+    format !== 'hls' &&
+    format !== 'dash' &&
+    Array.isArray(mp4Qualities) &&
+    mp4Qualities.length > 1;
   const progressPct = duration > 0 ? (currentTime / duration) * 100 : 0;
   const bufferedPct = duration > 0 ? (bufferedEnd / duration) * 100 : 0;
 
@@ -499,7 +559,17 @@ export function DirectVideoPlayer({
           }
         }}
         className="w-full h-full object-contain bg-black cursor-pointer"
-      />
+      >
+        {safeSubtitles.map((sub, idx) => (
+          <track
+            key={`${sub.url}-${idx}`}
+            kind="subtitles"
+            label={sub.label || `Sub ${idx + 1}`}
+            srcLang={sub.lang || 'en'}
+            src={sub.url}
+          />
+        ))}
+      </video>
 
       {/* Buffering Spinner */}
       {buffering && !streamError && (
@@ -713,6 +783,65 @@ export function DirectVideoPlayer({
                               }`}
                             >
                               {t.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {hasMp4Qualities && mp4Qualities && (
+                      <div>
+                        <div className="text-[10px] uppercase tracking-wider text-gray-400 font-bold mb-1">
+                          Quality
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {mp4Qualities.map((q, idx) => (
+                            <button
+                              key={`${q.label}-${idx}`}
+                              type="button"
+                              onClick={() => handleMp4QualityChange(idx)}
+                              className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                                activeMp4Quality === idx
+                                  ? 'bg-red-600 text-white'
+                                  : 'bg-white/10 text-gray-200 hover:bg-white/20'
+                              }`}
+                            >
+                              {q.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {safeSubtitles.length > 0 && (
+                      <div>
+                        <div className="text-[10px] uppercase tracking-wider text-gray-400 font-bold mb-1">
+                          Subtitles
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleSubtitleChange(-1)}
+                            className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                              activeSubtitle === -1
+                                ? 'bg-red-600 text-white'
+                                : 'bg-white/10 text-gray-200 hover:bg-white/20'
+                            }`}
+                          >
+                            Off
+                          </button>
+                          {safeSubtitles.map((sub, idx) => (
+                            <button
+                              key={`${sub.label}-${idx}`}
+                              type="button"
+                              onClick={() => handleSubtitleChange(idx)}
+                              className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                                activeSubtitle === idx
+                                  ? 'bg-red-600 text-white'
+                                  : 'bg-white/10 text-gray-200 hover:bg-white/20'
+                              }`}
+                            >
+                              {sub.label}
                             </button>
                           ))}
                         </div>

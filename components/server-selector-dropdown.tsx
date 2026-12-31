@@ -61,7 +61,19 @@ export function ServerSelectorDropdown({
       const item = {stream: s, originalIndex: idx};
       allList.push(item);
 
-      const badge = getStreamFormatBadge(s.link);
+      const badge =
+        s.format && s.format !== 'embed'
+          ? {
+              format: s.format,
+              label:
+                s.format === 'hls'
+                  ? 'M3U8'
+                  : s.format === 'dash'
+                    ? 'DASH'
+                    : s.format.toUpperCase(),
+              isDirect: true,
+            }
+          : getStreamFormatBadge(s.link);
       if (badge.isDirect) {
         directList.push(item);
       }
@@ -139,7 +151,7 @@ export function ServerSelectorDropdown({
       ? [
           {
             id: 'direct' as const,
-            label: 'Direct (M3U8/MP4)',
+            label: 'Direct (M3U8/MPD/MP4)',
             count: directItems.length,
             renderIcon: () => (
               <span className="w-4 h-4 rounded-[5px] bg-[#10b981] flex items-center justify-center shrink-0 shadow-[0_0_6px_rgba(16,185,129,0.65)]">
@@ -308,7 +320,19 @@ export function ServerSelectorDropdown({
                 const isActive = originalIndex === selectedIndex;
                 const displayNum =
                   activeTab === 'all' ? originalIndex + 1 : idx + 1;
-                const formatBadge = getStreamFormatBadge(stream.link);
+                const formatBadge =
+                  stream.format && stream.format !== 'embed'
+                    ? {
+                        format: stream.format,
+                        label:
+                          stream.format === 'hls'
+                            ? 'M3U8'
+                            : stream.format === 'dash'
+                              ? 'DASH'
+                              : stream.format.toUpperCase(),
+                        isDirect: true,
+                      }
+                    : getStreamFormatBadge(stream.link);
 
                 return (
                   <button

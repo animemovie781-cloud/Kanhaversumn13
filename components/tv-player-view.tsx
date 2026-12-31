@@ -1,6 +1,6 @@
 'use client';
 
-import React, {useState, useEffect, useRef} from 'react';
+import React, {useState, useEffect, useRef, useMemo, useCallback} from 'react';
 import Link from 'next/link';
 import {useSearchParams} from 'next/navigation';
 import {Download} from 'lucide-react';
@@ -10,6 +10,7 @@ import {
   savePreferredServer,
 } from '@/lib/mirrorbox-api';
 import {isDirectStreamUrl, type StreamItem} from '@/lib/mirrorbox-utils';
+import {useStreamExtractor} from '@/hooks/use-extracted-streams';
 import {LoadingOverlay, RequestContentOverlay} from './loading-overlay';
 import {ServerSelectorDropdown} from './server-selector-dropdown';
 import {DirectVideoPlayer} from './direct-video-player';
@@ -46,7 +47,9 @@ export function TVPlayerView({
 
   const [loading, setLoading] = useState(true);
   const [streams, setStreams] = useState<StreamItem[]>([]);
+  const [extractedStreams, setExtractedStreams] = useState<StreamItem[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [selectedLink, setSelectedLink] = useState<string | null>(null);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [dropdownClosing, setDropdownClosing] = useState(false);
   const [backdropUrl, setBackdropUrl] = useState('');
@@ -57,6 +60,47 @@ export function TVPlayerView({
   const cursorTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const userPickedServerRef = useRef(false);
+
+  const allStreams = useMemo(() => {
+    if (extractedStreams.length === 0) return streams;
+    const seen = new Set<string>();
+    const combined: StreamItem[] = [];
+    for (const s of extractedStreams) {
+      if (!seen.has(s.link)) {
+        seen.add(s.link);
+        combined.push(s);
+      }
+    }
+    for (const s of streams) {
+      if (!seen.has(s.link)) {
+        seen.add(s.link);
+        combined.push(s);
+      }
+    }
+    return combined;
+  }, [extractedStreams, streams]);
+
+  const effectiveSelectedIndex = useMemo(() => {
+    if (allStreams.length === 0) return 0;
+    if (selectedLink) {
+      const idx = allStreams.findIndex((s) => s.link === selectedLink);
+      if (idx !== -1) return idx;
+    }
+    if (extractedStreams.length > 0) {
+      return selectPreferredStreamIndex(allStreams);
+    }
+    return selectedIndex < allStreams.length ? selectedIndex : 0;
+  }, [allStreams, extractedStreams.length, selectedIndex, selectedLink]);
+
+  const handleExtracted = useCallback((items: StreamItem[]) => {
+    setExtractedStreams((prev) => {
+      const seen = new Set(prev.map((s) => s.link));
+      const additions = items.filter((i) => !seen.has(i.link));
+      return additions.length > 0 ? [...prev, ...additions] : prev;
+    });
+  }, []);
+
+  useStreamExtractor(streams, handleExtracted);
 
   const closeDropdown = () => {
     setDropdownClosing(true);
@@ -74,13 +118,14 @@ export function TVPlayerView({
   };
 
   const handleSelectServer = (index: number) => {
-    if (index === selectedIndex) {
+    if (index === effectiveSelectedIndex) {
       closeDropdown();
       return;
     }
     userPickedServerRef.current = true;
-    const chosen = streams[index];
+    const chosen = allStreams[index];
     if (chosen) {
+      setSelectedLink(chosen.link);
       savePreferredServer(chosen.server || `Server ${index + 1}`);
     }
     setLoading(true);
@@ -88,7 +133,8 @@ export function TVPlayerView({
     closeDropdown();
   };
 
-  const activeLink = (streams[selectedIndex] || null)?.link || '';
+  const activeStream = allStreams[effectiveSelectedIndex] || null;
+  const activeLink = activeStream?.link || '';
 
   useEffect(() => {
     if (loading && activeLink) {
@@ -134,7 +180,9 @@ export function TVPlayerView({
       setLoading(true);
       setErrorMsg(null);
       setStreams([]);
+      setExtractedStreams([]);
       setSelectedIndex(0);
+      setSelectedLink(null);
 
       try {
         const result = await anifetchService.getTVEpisodeMedia(
@@ -202,7 +250,9 @@ export function TVPlayerView({
     };
   }, [resolvedId, seasonNum, episodeNum, directUrl]);
 
-  const isDirectVideo = isDirectStreamUrl(activeLink);
+  const isDirectVideo =
+    (!!activeStream?.format && activeStream.format !== 'embed') ||
+    isDirectStreamUrl(activeLink);
   const queryUrlSuffix = directUrl
     ? `?url=${encodeURIComponent(directUrl)}`
     : '';
@@ -237,11 +287,11 @@ export function TVPlayerView({
       )}
 
       {/* Top-Right Server Switcher */}
-      {activeLink && !errorMsg && streams.length > 0 && (
+      {activeLink && !errorMsg && allStreams.length > 0 && (
         <div className="absolute top-3 sm:top-4 right-3 sm:right-4 z-40">
           <ServerSelectorDropdown
-            streams={streams}
-            selectedIndex={selectedIndex}
+            streams={allStreams}
+            selectedIndex={effectiveSelectedIndex}
             dropdownOpen={dropdownOpen}
             dropdownClosing={dropdownClosing}
             onOpen={openDropdown}
@@ -264,6 +314,9 @@ export function TVPlayerView({
                 src={activeLink}
                 title={mediaTitle}
                 poster={backdropUrl}
+                formatHint={activeStream?.format}
+                subtitles={activeStream?.subtitles}
+                mp4Qualities={activeStream?.qualities}
                 onReady={() => setLoading(false)}
                 onError={() => setLoading(false)}
               />
