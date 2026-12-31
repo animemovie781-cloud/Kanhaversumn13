@@ -1,0 +1,6 @@
+{
+  "name": "Mirror-Box API",
+  "description": "Next-Gen Video Streaming & Download Embed Engine for Movies, TV Series, and Anime using TMDb, IMDb, AniList, and MyAnimeList IDs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
